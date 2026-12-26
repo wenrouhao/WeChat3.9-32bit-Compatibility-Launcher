@@ -14,8 +14,6 @@ permissions:
 jobs:
   build:
     runs-on: windows-2022
-    env:
-      PACKAGE_VERSION: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('run-{0}', github.run_number) }}
 
     steps:
       - name: Checkout repository
@@ -27,6 +25,21 @@ jobs:
           python-version: '3.11'
           cache: pip
           cache-dependency-path: requirements.txt
+
+      - name: Determine package version
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like 'refs/tags/*') {
+            $packageVersion = $env:GITHUB_REF_NAME
+          } else {
+            $buildScript = Get-Content -Path 'build.py' -Raw
+            if ($buildScript -notmatch '--windows-file-version=([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)') {
+              throw 'Unable to read the Windows file version from build.py.'
+            }
+            $packageVersion = "$($Matches[1])-build.$env:GITHUB_RUN_NUMBER"
+          }
+          "package_version=$packageVersion" >> $env:GITHUB_OUTPUT
 
       - name: Initialize MSVC
         uses: ilammy/msvc-dev-cmd@v1
@@ -46,23 +59,44 @@ jobs:
             throw 'Build output not found: dist\wechat_starter.exe'
           }
 
-      - name: Package release files
+      - name: Prepare versioned release files
+        env:
+          PACKAGE_VERSION: ${{ steps.version.outputs.package_version }}
         shell: pwsh
         run: |
-          $packagePath = "dist\wechat_starter-$env:PACKAGE_VERSION.zip"
-          Compress-Archive -Path 'dist\wechat_starter.exe', 'wechat_starter.bat', 'WeChatCompatibility.reg' -DestinationPath $packagePath
+          New-Item -ItemType Directory -Path 'release' -Force | Out-Null
+          Copy-Item -LiteralPath 'dist\wechat_starter.exe' -Destination "release\wechat_starter-$env:PACKAGE_VERSION.exe"
+          Copy-Item -LiteralPath 'wechat_starter.bat' -Destination "release\wechat_starter-$env:PACKAGE_VERSION.bat"
+          Copy-Item -LiteralPath 'WeChatCompatibility.reg' -Destination "release\WeChatCompatibility-$env:PACKAGE_VERSION.reg"
 
-      - name: Upload build artifact
+      - name: Upload executable artifact
         uses: actions/upload-artifact@v4
         with:
-          name: wechat-starter-${{ env.PACKAGE_VERSION }}
-          path: dist/wechat_starter-${{ env.PACKAGE_VERSION }}.zip
+          name: wechat-starter-exe-${{ steps.version.outputs.package_version }}
+          path: release/wechat_starter-${{ steps.version.outputs.package_version }}.exe
+          if-no-files-found: error
+
+      - name: Upload batch artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wechat-starter-bat-${{ steps.version.outputs.package_version }}
+          path: release/wechat_starter-${{ steps.version.outputs.package_version }}.bat
+          if-no-files-found: error
+
+      - name: Upload registry artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wechat-compatibility-reg-${{ steps.version.outputs.package_version }}
+          path: release/WeChatCompatibility-${{ steps.version.outputs.package_version }}.reg
           if-no-files-found: error
 
       - name: Publish GitHub Release
         if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/'))
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ env.PACKAGE_VERSION }}
+          tag_name: ${{ steps.version.outputs.package_version }}
           generate_release_notes: true
-          files: dist/wechat_starter-${{ env.PACKAGE_VERSION }}.zip
+          files: |
+            release/wechat_starter-${{ steps.version.outputs.package_version }}.exe
+            release/wechat_starter-${{ steps.version.outputs.package_version }}.bat
+            release/WeChatCompatibility-${{ steps.version.outputs.package_version }}.reg
