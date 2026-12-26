@@ -21,6 +21,9 @@ cmd = [
     "wechat_starter.py"
 ]
 
+if os.environ.get("CI", "").lower() == "true":
+    cmd.insert(3, "--assume-yes-for-downloads")
+
 print("开始编译程序...")
 try:
     # 运行编译命令
